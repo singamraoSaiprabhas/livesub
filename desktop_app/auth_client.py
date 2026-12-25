@@ -4,7 +4,7 @@ import keyring
 
 # Step 1: Test locally with http://127.0.0.1:5000
 # Step 2: Before building the .exe, replace this with your live Render URL
-API_BASE = os.getenv("LIVESUB_API_URL", "http://127.0.0.1:5000")
+API_BASE = os.getenv("LIVESUB_API_URL", "https://livesub-api.onrender.com")
 SERVICE_NAME = "LiveSubDesktopApp"
 REQUEST_TIMEOUT = 65
 
