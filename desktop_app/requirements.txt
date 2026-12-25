@@ -1,0 +1,9 @@
+PySide6
+PyAudioWPatch
+faster-whisper
+argostranslate
+numpy
+requests
+keyring
+websocket-client
+deep-translator

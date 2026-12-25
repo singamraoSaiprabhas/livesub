@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+.env
+desktop_app/build/
+desktop_app/dist/
+desktop_app/Output/
+*.spec
+*.exe
