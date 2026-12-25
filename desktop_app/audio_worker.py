@@ -135,66 +135,76 @@ class AudioSubtitleWorker(QThread):
         return False
 
     def _translate_text(
-        self,
-        text: str,
-        src: str,
-        tgt: str,
-        session: requests.Session | None = None,
-    ) -> str:
-        text = text.strip()
-        if not text:
-            return ""
-        # Only skip translation when both audio and subtitle languages are explicitly the same
-        if src == tgt and src != "auto":
-            return text
+     self,
+     text: str,
+     src: str,
+     tgt: str,
+     session: requests.Session | None = None,
+ ) -> str:
+     text = text.strip()
+     if not text:
+         return ""
+     if src == tgt and src != "auto":
+         return text
 
-        sl = "auto" if not src or src == "auto" else src
+     sl = "auto" if not src or src == "auto" else src
+     headers = {
+         "User-Agent": (
+             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+             "AppleWebKit/537.36 (KHTML, like Gecko) "
+             "Chrome/128.0.0.0 Safari/537.36"
+         )
+     }
 
-        # 1) Fast persistent-session Google Translate (~80-150ms, handles Hinglish cleanly)
-        try:
-            client = session or requests
-            res = client.get(
-                GOOGLE_TRANSLATE_URL,
-                params={
-                    "client": "gtx",
-                    "sl": sl,
-                    "tl": tgt,
-                    "dt": "t",
-                    "q": text,
-                },
-                timeout=4,
-            )
-            if res.status_code == 200:
-                data = res.json()
-                translated = "".join(
-                    part[0] for part in (data[0] or []) if part and part[0]
-                ).strip()
-                if translated:
-                    return translated
-            else:
-                print(f"[LiveSub Translate HTTP {res.status_code}]", flush=True)
-        except Exception as e:
-            print(f"[LiveSub Translate Fast Error]: {e}", flush=True)
+     # 1) Fast persistent-session Google Translate (retry once on brief hiccup)
+     client = session or requests
+     for attempt in range(2):
+         try:
+             res = client.get(
+                 GOOGLE_TRANSLATE_URL,
+                 params={
+                     "client": "gtx",
+                     "sl": sl,
+                     "tl": tgt,
+                     "dt": "t",
+                     "q": text,
+                 },
+                 headers=headers,
+                 timeout=4,
+             )
+             if res.status_code == 200:
+                 data = res.json()
+                 translated = "".join(
+                     part[0] for part in (data[0] or []) if part and part[0]
+                 ).strip()
+                 if translated:
+                     return translated
+             else:
+                 print(f"[LiveSub Translate HTTP {res.status_code}]", flush=True)
+         except Exception as e:
+             print(f"[LiveSub Translate Fast Error]: {e}", flush=True)
+         if attempt == 0:
+             time.sleep(0.2)
 
-        # 2) Fallback: deep-translator
-        if GoogleTranslator is not None:
-            try:
-                translated = GoogleTranslator(source=sl, target=tgt).translate(text)
-                if translated:
-                    return translated.strip()
-            except Exception as e:
-                print(f"[LiveSub DeepTranslator Error]: {e}", flush=True)
+     # 2) Online fallback: deep-translator
+     if GoogleTranslator is not None:
+         try:
+             translated = GoogleTranslator(source=sl, target=tgt).translate(text)
+             if translated:
+                 return translated.strip()
+         except Exception as e:
+             print(f"[LiveSub DeepTranslator Error]: {e}", flush=True)
 
-        # 3) Offline fallback: Argos Translate (uses explicit source_lang, never defaults to 'en')
-        if sl != "auto" and sl != tgt:
-            if self._ensure_pair(sl, tgt):
-                return argostranslate.translate.translate(text, sl, tgt)
-            if sl != "en" and tgt != "en":
-                if self._ensure_pair(sl, "en") and self._ensure_pair("en", tgt):
-                    mid = argostranslate.translate.translate(text, sl, "en")
-                    return argostranslate.translate.translate(mid, "en", tgt)
-        return text
-
+     # 3) Offline Argos fallback ONLY in Local mode (never freeze Deepgram/Groq streams)
+     if self.engine_mode == "local" and sl != "auto" and sl != tgt:
+         if self._ensure_pair(sl, tgt):
+             return argostranslate.translate.translate(text, sl, tgt)
+         if sl != "en" and tgt != "en":
+             if self._ensure_pair(sl, "en") and self._ensure_pair("en", tgt):
+                 mid = argostranslate.translate.translate(text, sl, "en")
+                 return argostranslate.translate.translate(mid, "en", tgt)
+     return text
+    
     @staticmethod
     def _resample_to_16k_float(raw_bytes: bytes, channels: int, native_rate: int) -> np.ndarray:
         audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
@@ -426,11 +436,11 @@ class AudioSubtitleWorker(QThread):
                                 pending_finals.append((transcript, now))
                                 trans_cond.notify()
                         else:
-                            # Stream live preview every ~0.55s once 3+ words are spoken
+                            # Stream live preview every ~0.90s once 3+ words are spoken
                             if (
                                 transcript != last_interim_raw
                                 and len(transcript.split()) >= 3
-                                and (now - last_interim_ts >= 0.55)
+                                and (now - last_interim_ts >= 0.90)
                             ):
                                 last_interim_ts = now
                                 last_interim_raw = transcript
