@@ -30,14 +30,12 @@
 
 .logo-icon,
 .preview-logo {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  background: #087fbd;
-  color: white;
-  border-radius: 9px;
-  font-weight: 800;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: contain;
+  display: block;
+  background: transparent;
 }
 
 .nav-links {

@@ -1,5 +1,7 @@
-
 import './App.css'
+
+// Replace with the exact filename from your public/ folder (check index.html)
+const logoSrc = '/logo.png'
 
 function App() {
   return (
@@ -8,7 +10,7 @@ function App() {
       {/* Navigation */}
       <nav className="navbar">
         <a href="#" className="logo">
-          <span className="logo-icon">L</span>
+          <img src={logoSrc} alt="LiveSub logo" className="logo-icon" />
           LiveSub
         </a>
 
@@ -85,7 +87,7 @@ function App() {
 
             <div className="app-preview">
               <div className="preview-title">
-                <span className="preview-logo">L</span>
+                <img src={logoSrc} alt="LiveSub logo" className="preview-logo" />
                 <h2>LiveSub</h2>
                 <span className="live-indicator">● LIVE</span>
               </div>
@@ -265,7 +267,7 @@ function App() {
       <footer className="footer">
         <div className="footer-top">
           <a href="#" className="logo">
-            <span className="logo-icon">L</span>
+            <img src={logoSrc} alt="LiveSub logo" className="logo-icon" />
             LiveSub
           </a>
 
