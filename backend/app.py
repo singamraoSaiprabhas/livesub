@@ -2,6 +2,7 @@ import os
 import datetime
 import bcrypt
 import jwt
+import requests
 from flask import Flask, request, jsonify
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
@@ -13,6 +14,8 @@ app = Flask(__name__)
 
 JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-in-production")
 MONGO_URI = os.getenv("MONGO_URI")
+DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY", "").strip()
+FREE_DAILY_GRANTS = int(os.getenv("FREE_DAILY_GRANTS", "50"))
 
 if not MONGO_URI:
     raise RuntimeError("MONGO_URI environment variable is missing.")
@@ -31,6 +34,25 @@ def create_token(user_doc: dict) -> str:
         "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+def get_authenticated_user():
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return None, (jsonify({"error": "Missing authorization token."}), 401)
+
+    token = auth_header.split(" ", 1)[1]
+    try:
+        decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+    except jwt.ExpiredSignatureError:
+        return None, (jsonify({"error": "Session expired. Please sign in again."}), 401)
+    except jwt.InvalidTokenError:
+        return None, (jsonify({"error": "Invalid session token."}), 401)
+
+    user = users_col.find_one({"email": decoded["email"]})
+    if not user:
+        return None, (jsonify({"error": "Account no longer exists."}), 404)
+    return user, None
 
 
 @app.route("/health", methods=["GET"])
@@ -54,7 +76,7 @@ def register():
         "email": email,
         "password_hash": pw_hash,
         "plan": "free",
-        "addons": [],  # Future paid add-ons e.g. ["pro_cloud", "regional_langs"]
+        "addons": [],
         "created_at": datetime.datetime.now(datetime.timezone.utc),
     }
 
@@ -91,25 +113,65 @@ def login():
 
 @app.route("/api/me", methods=["GET"])
 def me():
-    auth_header = request.headers.get("Authorization", "")
-    if not auth_header.startswith("Bearer "):
-        return jsonify({"error": "Missing authorization token."}), 401
+    user, err = get_authenticated_user()
+    if err:
+        return err
 
-    token = auth_header.split(" ", 1)[1]
+    return jsonify({
+        "email": user["email"],
+        "plan": user.get("plan", "free"),
+        "addons": user.get("addons", []),
+    }), 200
+
+
+@app.route("/api/deepgram-token", methods=["POST"])
+def deepgram_token():
+    user, err = get_authenticated_user()
+    if err:
+        return err
+
+    if not DEEPGRAM_API_KEY:
+        return jsonify({"error": "Cloud transcription is not configured on the server."}), 503
+
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    if user.get("plan", "free") == "free":
+        if user.get("dg_grant_date") == today and user.get("dg_grant_count", 0) >= FREE_DAILY_GRANTS:
+            return jsonify({
+                "error": "Daily free cloud limit reached. Add your own Deepgram API key or switch to Local mode."
+            }), 429
+
     try:
-        decoded = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        user = users_col.find_one({"email": decoded["email"]})
-        if not user:
-            return jsonify({"error": "Account no longer exists."}), 404
-        return jsonify({
-            "email": user["email"],
-            "plan": user.get("plan", "free"),
-            "addons": user.get("addons", []),
-        }), 200
-    except jwt.ExpiredSignatureError:
-        return jsonify({"error": "Session expired. Please sign in again."}), 401
-    except jwt.InvalidTokenError:
-        return jsonify({"error": "Invalid session token."}), 401
+        resp = requests.post(
+            "https://api.deepgram.com/v1/auth/grant",
+            headers={"Authorization": f"Token {DEEPGRAM_API_KEY}"},
+            json={"ttl_seconds": 30},
+            timeout=15,
+        )
+    except requests.RequestException as e:
+        print(f"[LiveSub Deepgram Grant Network Error]: {e}", flush=True)
+        return jsonify({"error": "Could not reach Deepgram authentication service."}), 502
+
+    if resp.status_code != 200:
+        print(f"[LiveSub Deepgram Grant {resp.status_code}]: {resp.text}", flush=True)
+        return jsonify({"error": "Failed to issue cloud transcription token."}), 502
+
+    payload = resp.json()
+    access_token = payload.get("access_token")
+    if not access_token:
+        return jsonify({"error": "Deepgram did not return an access token."}), 502
+
+    if user.get("dg_grant_date") == today:
+        users_col.update_one({"_id": user["_id"]}, {"$inc": {"dg_grant_count": 1}})
+    else:
+        users_col.update_one(
+            {"_id": user["_id"]},
+            {"$set": {"dg_grant_date": today, "dg_grant_count": 1}},
+        )
+
+    return jsonify({
+        "access_token": access_token,
+        "expires_in": payload.get("expires_in", 30),
+    }), 200
 
 
 if __name__ == "__main__":

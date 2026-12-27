@@ -4,3 +4,4 @@ pyjwt
 bcrypt
 gunicorn
 python-dotenv
+requests

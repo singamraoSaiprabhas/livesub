@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
 import auth_client
 from audio_worker import AudioSubtitleWorker
 
+DEFAULT_BACKEND_URL = "https://livesub-api.onrender.com"
+
 SOURCE_LANGUAGES = {
     "Auto Detect": "auto",
     "English": "en",
@@ -45,7 +47,36 @@ def get_api_key(provider: str) -> str:
 
 
 def save_api_key(provider: str, key: str) -> None:
-    keyring.set_password(auth_client.SERVICE_NAME, f"{provider}_api_key", key.strip())
+    cleaned = key.strip()
+    if cleaned:
+        keyring.set_password(auth_client.SERVICE_NAME, f"{provider}_api_key", cleaned)
+    else:
+        try:
+            keyring.delete_password(auth_client.SERVICE_NAME, f"{provider}_api_key")
+        except Exception:
+            pass
+
+
+def get_auth_token(user_data: dict) -> str:
+    if hasattr(auth_client, "get_token"):
+        token = auth_client.get_token()
+        if token:
+            return token
+    if user_data and user_data.get("token"):
+        return user_data["token"]
+    for key_name in ("auth_token", "session_token", "jwt_token", "token", "access_token", "jwt"):
+        token = keyring.get_password(auth_client.SERVICE_NAME, key_name)
+        if token:
+            return token
+    return ""
+
+
+def get_backend_url() -> str:
+    for attr in ("API_BASE_URL", "BACKEND_URL", "API_URL", "BASE_URL"):
+        val = getattr(auth_client, attr, None)
+        if isinstance(val, str) and val.startswith("http"):
+            return val.rstrip("/")
+    return DEFAULT_BACKEND_URL
 
 
 class AuthWorker(QThread):
@@ -310,12 +341,7 @@ class ControlBar(QWidget):
 
         self.engine_combo = QComboBox()
         self.engine_combo.addItems(ENGINE_OPTIONS.keys())
-        if get_api_key("deepgram"):
-            self.engine_combo.setCurrentText("Deepgram Fast (~1.5s)")
-        elif get_api_key("groq"):
-            self.engine_combo.setCurrentText("Groq Free (10 RPM cap)")
-        else:
-            self.engine_combo.setCurrentText("Deepgram Fast (~1.5s)")
+        self.engine_combo.setCurrentText("Deepgram Fast (~1.5s)")
 
         top_row.addWidget(self.toggle_btn)
         top_row.addWidget(QLabel("Audio:"))
@@ -375,8 +401,11 @@ class ControlBar(QWidget):
             return False
 
         if provider == "deepgram":
-            title = "Free Deepgram API Key ($200 Credit, No Card)"
-            prompt = "Paste your free key from console.deepgram.com (runs nonstop ~1.5s):"
+            title = "Optional Deepgram API Key"
+            prompt = (
+                "Optional: Leave blank to use LiveSub Cloud automatically.\n"
+                "Or paste your own key from console.deepgram.com for unlimited usage:"
+            )
         else:
             title = "Groq API Key"
             prompt = "Paste your Groq key from console.groq.com/keys (free tier: 10 req/min):"
@@ -388,9 +417,12 @@ class ControlBar(QWidget):
             QLineEdit.EchoMode.Password,
             get_api_key(provider),
         )
-        if ok and key.strip():
-            save_api_key(provider, key.strip())
-            self.status_lbl.setText(f"{provider.title()} API key saved.")
+        if ok:
+            save_api_key(provider, key)
+            if key.strip():
+                self.status_lbl.setText(f"{provider.title()} API key saved.")
+            else:
+                self.status_lbl.setText(f"Cleared custom {provider.title()} key (using LiveSub Cloud).")
             return True
         return False
 
@@ -406,11 +438,16 @@ class ControlBar(QWidget):
             engine_mode, model_size = ENGINE_OPTIONS[self.engine_combo.currentText()]
             api_key = get_api_key(engine_mode) if engine_mode in ("deepgram", "groq") else ""
 
-            if engine_mode in ("deepgram", "groq") and not api_key:
-                if not self.prompt_current_key():
+            # Only Groq requires a user-supplied key; Deepgram uses LiveSub Cloud automatically
+            if engine_mode == "groq" and not api_key:
+                self.prompt_current_key()
+                api_key = get_api_key(engine_mode)
+                if not api_key:
                     self.toggle_btn.setChecked(False)
                     return
-                api_key = get_api_key(engine_mode)
+
+            auth_token = get_auth_token(self.user_data)
+            backend_url = auth_client.API_BASE
 
             self.toggle_btn.setText("OFF")
             self.toggle_btn.setStyleSheet(
@@ -425,6 +462,8 @@ class ControlBar(QWidget):
                 engine_mode=engine_mode,
                 model_size=model_size,
                 api_key=api_key,
+                auth_token=auth_token,
+                backend_url=backend_url,
             )
             self.worker.subtitle_ready.connect(self.overlay.update_text)
             self.worker.status_update.connect(self.status_lbl.setText)

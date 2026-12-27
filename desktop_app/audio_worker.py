@@ -16,8 +16,6 @@ import numpy as np
 import pyaudiowpatch as pyaudio
 from PySide6.QtCore import QThread, Signal
 from faster_whisper import WhisperModel
-import argostranslate.package
-import argostranslate.translate
 
 try:
     import websocket
@@ -33,6 +31,7 @@ GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_TRANSLATE_URL = "https://api.groq.com/openai/v1/audio/translations"
 DEEPGRAM_WS_URL = "wss://api.deepgram.com/v1/listen"
 GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+DEFAULT_BACKEND_URL = "https://livesub-api.onrender.com"
 
 LANG_NAME_TO_CODE = {
     "english": "en",
@@ -75,13 +74,17 @@ class AudioSubtitleWorker(QThread):
         engine_mode="deepgram",
         model_size="nova-3",
         api_key="",
+        auth_token="",
+        backend_url=DEFAULT_BACKEND_URL,
     ):
         super().__init__()
         self.source_lang = source_lang
         self.target_lang = target_lang
         self.engine_mode = engine_mode  # "deepgram", "groq", or "local"
         self.model_size = model_size
-        self.api_key = api_key.strip()
+        self.api_key = (api_key or "").strip()
+        self.auth_token = (auth_token or "").strip()
+        self.backend_url = (backend_url or DEFAULT_BACKEND_URL).rstrip("/")
         self.running = False
         self._reconnect_ws = False
         self._installed_pairs = set()
@@ -102,8 +105,12 @@ class AudioSubtitleWorker(QThread):
             time.sleep(0.15)
 
     def _refresh_installed_pairs(self) -> None:
-        installed = argostranslate.package.get_installed_packages()
-        self._installed_pairs = {(p.from_code, p.to_code) for p in installed}
+        try:
+            import argostranslate.package
+            installed = argostranslate.package.get_installed_packages()
+            self._installed_pairs = {(p.from_code, p.to_code) for p in installed}
+        except Exception as e:
+            print(f"[LiveSub Argos Init Error]: {e}", flush=True)
 
     def _ensure_pair(self, from_code: str, to_code: str) -> bool:
         if from_code == to_code:
@@ -116,6 +123,7 @@ class AudioSubtitleWorker(QThread):
             return True
 
         try:
+            import argostranslate.package
             self.status_update.emit(f"Downloading {from_code}->{to_code} offline pack...")
             if not self._index_updated:
                 argostranslate.package.update_package_index()
@@ -135,76 +143,80 @@ class AudioSubtitleWorker(QThread):
         return False
 
     def _translate_text(
-     self,
-     text: str,
-     src: str,
-     tgt: str,
-     session: requests.Session | None = None,
- ) -> str:
-     text = text.strip()
-     if not text:
-         return ""
-     if src == tgt and src != "auto":
-         return text
+        self,
+        text: str,
+        src: str,
+        tgt: str,
+        session: requests.Session | None = None,
+    ) -> str:
+        text = text.strip()
+        if not text:
+            return ""
+        if src == tgt and src != "auto":
+            return text
 
-     sl = "auto" if not src or src == "auto" else src
-     headers = {
-         "User-Agent": (
-             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-             "AppleWebKit/537.36 (KHTML, like Gecko) "
-             "Chrome/128.0.0.0 Safari/537.36"
-         )
-     }
+        sl = "auto" if not src or src == "auto" else src
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/128.0.0.0 Safari/537.36"
+            )
+        }
 
-     # 1) Fast persistent-session Google Translate (retry once on brief hiccup)
-     client = session or requests
-     for attempt in range(2):
-         try:
-             res = client.get(
-                 GOOGLE_TRANSLATE_URL,
-                 params={
-                     "client": "gtx",
-                     "sl": sl,
-                     "tl": tgt,
-                     "dt": "t",
-                     "q": text,
-                 },
-                 headers=headers,
-                 timeout=4,
-             )
-             if res.status_code == 200:
-                 data = res.json()
-                 translated = "".join(
-                     part[0] for part in (data[0] or []) if part and part[0]
-                 ).strip()
-                 if translated:
-                     return translated
-             else:
-                 print(f"[LiveSub Translate HTTP {res.status_code}]", flush=True)
-         except Exception as e:
-             print(f"[LiveSub Translate Fast Error]: {e}", flush=True)
-         if attempt == 0:
-             time.sleep(0.2)
+        # 1) Fast persistent-session Google Translate (retry once on brief hiccup)
+        client = session or requests
+        for attempt in range(2):
+            try:
+                res = client.get(
+                    GOOGLE_TRANSLATE_URL,
+                    params={
+                        "client": "gtx",
+                        "sl": sl,
+                        "tl": tgt,
+                        "dt": "t",
+                        "q": text,
+                    },
+                    headers=headers,
+                    timeout=4,
+                )
+                if res.status_code == 200:
+                    data = res.json()
+                    translated = "".join(
+                        part[0] for part in (data[0] or []) if part and part[0]
+                    ).strip()
+                    if translated:
+                        return translated
+                else:
+                    print(f"[LiveSub Translate HTTP {res.status_code}]", flush=True)
+            except Exception as e:
+                print(f"[LiveSub Translate Fast Error]: {e}", flush=True)
+            if attempt == 0:
+                time.sleep(0.2)
 
-     # 2) Online fallback: deep-translator
-     if GoogleTranslator is not None:
-         try:
-             translated = GoogleTranslator(source=sl, target=tgt).translate(text)
-             if translated:
-                 return translated.strip()
-         except Exception as e:
-             print(f"[LiveSub DeepTranslator Error]: {e}", flush=True)
+        # 2) Online fallback: deep-translator
+        if GoogleTranslator is not None:
+            try:
+                translated = GoogleTranslator(source=sl, target=tgt).translate(text)
+                if translated:
+                    return translated.strip()
+            except Exception as e:
+                print(f"[LiveSub DeepTranslator Error]: {e}", flush=True)
 
-     # 3) Offline Argos fallback ONLY in Local mode (never freeze Deepgram/Groq streams)
-     if self.engine_mode == "local" and sl != "auto" and sl != tgt:
-         if self._ensure_pair(sl, tgt):
-             return argostranslate.translate.translate(text, sl, tgt)
-         if sl != "en" and tgt != "en":
-             if self._ensure_pair(sl, "en") and self._ensure_pair("en", tgt):
-                 mid = argostranslate.translate.translate(text, sl, "en")
-                 return argostranslate.translate.translate(mid, "en", tgt)
-     return text
-    
+        # 3) Offline Argos fallback ONLY in Local mode (never freeze Deepgram/Groq streams)
+        if self.engine_mode == "local" and sl != "auto" and sl != tgt:
+            try:
+                import argostranslate.translate
+                if self._ensure_pair(sl, tgt):
+                    return argostranslate.translate.translate(text, sl, tgt)
+                if sl != "en" and tgt != "en":
+                    if self._ensure_pair(sl, "en") and self._ensure_pair("en", tgt):
+                        mid = argostranslate.translate.translate(text, sl, "en")
+                        return argostranslate.translate.translate(mid, "en", tgt)
+            except Exception as e:
+                print(f"[LiveSub Argos Translate Error]: {e}", flush=True)
+        return text
+
     @staticmethod
     def _resample_to_16k_float(raw_bytes: bytes, channels: int, native_rate: int) -> np.ndarray:
         audio = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
@@ -259,6 +271,39 @@ class AudioSubtitleWorker(QThread):
         else:
             params.append(("language", "multi"))
         return f"{DEEPGRAM_WS_URL}?{urlencode(params)}"
+
+    def _get_deepgram_auth_header(self) -> str:
+        # 1) Optional power-user personal Deepgram API key
+        if self.api_key:
+            return f"Authorization: Token {self.api_key}"
+
+        # 2) Default: fetch a short-lived temporary token from LiveSub backend
+        if not self.auth_token:
+            raise FatalAPIError("Please sign in to use LiveSub Cloud (or enter your own API key).")
+
+        self.status_update.emit("Authorizing LiveSub Cloud...")
+        res = requests.post(
+            f"{self.backend_url}/api/deepgram-token",
+            headers={"Authorization": f"Bearer {self.auth_token}"},
+            timeout=45,  # Allows Render free tier time to wake up from sleep
+        )
+
+        if res.status_code == 401:
+            raise FatalAPIError("Session expired. Please sign out and sign in again.")
+        if res.status_code == 429:
+            msg = res.json().get("error", "Daily free cloud limit reached.")
+            raise FatalAPIError(msg)
+        if res.status_code != 200:
+            try:
+                err_msg = res.json().get("error", res.text[:120])
+            except Exception:
+                err_msg = res.text[:120]
+            raise RuntimeError(f"Backend token error ({res.status_code}): {err_msg}")
+
+        access_token = res.json().get("access_token")
+        if not access_token:
+            raise RuntimeError("Backend did not return a Deepgram access token.")
+        return f"Authorization: Bearer {access_token}"
 
     def _run_deepgram_streaming(self, loopback, p: pyaudio.PyAudio) -> None:
         if websocket is None:
@@ -376,18 +421,31 @@ class AudioSubtitleWorker(QThread):
             while self.running:
                 self._reconnect_ws = False
                 url = self._build_deepgram_ws_url()
+
+                try:
+                    auth_header = self._get_deepgram_auth_header()
+                except FatalAPIError as fe:
+                    fatal_error = True
+                    self.status_update.emit(str(fe))
+                    break
+                except Exception as auth_err:
+                    print(f"[LiveSub Auth Token Error]: {auth_err}", flush=True)
+                    self.status_update.emit("Connecting to LiveSub server — retrying...")
+                    self._sleep_interruptible(3.0)
+                    continue
+
                 self.status_update.emit("Connecting to Deepgram live stream...")
 
                 try:
                     ws = websocket.create_connection(
                         url,
-                        header=[f"Authorization: Token {self.api_key}"],
+                        header=[auth_header],
                         timeout=1.0,
                     )
                 except Exception as conn_err:
                     err_str = str(conn_err)
                     print(f"[LiveSub WS Connect Error]: {err_str}", flush=True)
-                    if "401" in err_str or "403" in err_str:
+                    if ("401" in err_str or "403" in err_str) and self.api_key:
                         fatal_error = True
                         self.status_update.emit("Invalid Deepgram API key. Click 'API Key'.")
                         break
@@ -532,7 +590,6 @@ class AudioSubtitleWorker(QThread):
 
     def run(self) -> None:
         self.running = True
-        self._refresh_installed_pairs()
 
         p = pyaudio.PyAudio()
         try:
@@ -543,8 +600,8 @@ class AudioSubtitleWorker(QThread):
             return
 
         if self.engine_mode == "deepgram":
-            if not self.api_key:
-                self.status_update.emit("Missing Deepgram API key. Click 'API Key'.")
+            if not self.api_key and not self.auth_token:
+                self.status_update.emit("Sign in to use LiveSub Cloud (or set an API Key).")
                 p.terminate()
                 return
             try:
@@ -565,6 +622,7 @@ class AudioSubtitleWorker(QThread):
                 http_session.close()
                 return
         else:
+            self._refresh_installed_pairs()
             self.status_update.emit(f"Loading '{self.model_size}'...")
             try:
                 model = WhisperModel(
