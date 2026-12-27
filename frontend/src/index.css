@@ -1,0 +1,28 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: #111318;
+  color: #f3f4f6;
+  font-family: 'Inter', Arial, sans-serif;
+}
+
+button,
+a {
+  font-family: inherit;
+}
+
+::selection {
+  background: #087fc1;
+  color: white;
+}
