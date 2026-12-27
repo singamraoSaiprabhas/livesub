@@ -1,7 +1,6 @@
 import './App.css'
 
-// Replace with the exact filename from your public/ folder (check index.html)
-const logoSrc = '/logo.png'
+const logoSrc = '/favicon.ico'
 
 function App() {
   return (
